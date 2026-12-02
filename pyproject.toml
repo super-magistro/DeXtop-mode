@@ -1,10 +1,10 @@
 [build-system]
-requires = ["setuptools>=61.0"]
-build-backend = "setuptools.build_meta"
+requires = ["hatchling", "hatch-vcs"]
+build-backend = "hatchling.build"
 
 [project]
 name = "dextop-mode"
-version = "1.1.5"
+dynamic = ["version"]
 description = "DeXtop Mode: Samsung DeX & Android Desktop Mode on Linux, macOS & Windows"
 readme = "README.md"
 authors = [
@@ -48,3 +48,30 @@ dextop = "dextop:main"
 Homepage = "https://github.com/super-magistro/DeXtop-mode"
 Repository = "https://github.com/super-magistro/DeXtop-mode"
 "Bug Tracker" = "https://github.com/super-magistro/DeXtop-mode/issues"
+
+# Version = latest git tag (v1.1.6 -> 1.1.6), no more "bump version" commits.
+# Between two tags: 1.1.5.post1.devN (N = commits since the tag).
+[tool.hatch.version]
+source = "vcs"
+
+[tool.hatch.version.raw-options]
+version_scheme = "no-guess-dev"
+local_scheme = "no-local-version"
+
+# Writes __version__ next to dextop.py at build time (wheel, .deb, PyInstaller)
+[tool.hatch.build.hooks.vcs]
+version-file = "_dextop_version.py"
+
+[tool.hatch.build.targets.wheel]
+only-include = ["dextop.py", "dextop_core.py", "_dextop_version.py"]
+
+[tool.hatch.envs.default]
+path = ".venv"
+
+[tool.coverage.run]
+source = ["dextop_core"]
+branch = true
+parallel = true
+
+[tool.coverage.report]
+show_missing = true

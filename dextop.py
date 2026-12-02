@@ -63,7 +63,10 @@ try:
 except ImportError:
     Zeroconf = None
 
-__version__ = "1.1.5"
+try:
+    from _dextop_version import __version__  # written by hatch-vcs at build time
+except ImportError:
+    __version__ = "0+dev"
 
 from dextop_core import (
     AUDIO_COMPUTER, AUDIO_PHONE, DEFAULT_CONFIG, DISPLAY_DEX, DISPLAY_MIRROR,
