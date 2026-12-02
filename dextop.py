@@ -2,7 +2,6 @@
 import os
 import sys
 import json
-import re
 import subprocess
 import shutil
 import threading
@@ -66,6 +65,13 @@ except ImportError:
 
 __version__ = "1.1.5"
 
+from dextop_core import (
+    AUDIO_COMPUTER, AUDIO_PHONE, DEFAULT_CONFIG, DISPLAY_DEX, DISPLAY_MIRROR,
+    QUALITY_AUTO, STREAM_QUALITY_PRESETS,
+    build_scrcpy_command, migrate_config, parse_adb_devices, parse_mdns_pairing,
+    parse_wpctl_sinks,
+)
+
 # Set styling theme
 if sys.platform == "darwin":
     for extra_path in ["/opt/homebrew/bin", "/usr/local/bin", "/opt/homebrew/sbin"]:
@@ -99,32 +105,6 @@ CONFIG_DIR = os.path.expanduser("~/.config/dextop")
 CONFIG_FILE = os.path.join(CONFIG_DIR, "config.json")
 ICON_FILE = os.path.join(CONFIG_DIR, "icon.png")
 SYSTEM_ICON_FILE = "/usr/share/icons/hicolor/512x512/apps/dextop.png"
-
-# Audio choices: phone sound forwarded to the computer (default), or kept on the phone
-AUDIO_COMPUTER = "Computer speakers (default)"
-AUDIO_PHONE = "Phone speaker (no forwarding)"
-# Labels saved by versions up to 1.1.4
-LEGACY_AUDIO_LABELS = {
-    "Default": AUDIO_COMPUTER,
-    "Default (system)": AUDIO_COMPUTER,
-    "Phone Only (No Audio Forwarding)": AUDIO_PHONE,
-}
-
-# Stream quality presets (extra scrcpy arguments). None = "Auto": picked from the connection type.
-QUALITY_AUTO = "Auto (USB / Wi-Fi)"
-STREAM_USB_ARGS = []  # scrcpy defaults (8 Mbps, uncapped fps): fine over a cable
-STREAM_WIFI_ARGS = ["--video-bit-rate=4M", "--max-fps=60"]
-STREAM_QUALITY_PRESETS = {
-    QUALITY_AUTO: None,
-    "Smooth (low latency)": ["--video-bit-rate=2M", "--max-fps=30"],
-    "Balanced": STREAM_WIFI_ARGS,
-    "High quality": ["--video-bit-rate=16M"],
-}
-
-
-def is_wifi_device(device_id):
-    """ADB over Wi-Fi: 'ip:port' or an mDNS name ('adb-XXXX._adb-tls-connect._tcp')."""
-    return ":" in device_id or "._adb-tls-connect" in device_id
 
 def get_app_icon_path():
     if os.path.exists(ICON_FILE):
@@ -504,17 +484,9 @@ class QRPairingDialog(ctk.CTkToplevel):
             while not self.paired:
                 try:
                     output = subprocess.check_output(["adb", "mdns", "services"]).decode("utf-8")
-                    for line in output.splitlines():
-                        if "_adb-tls-pairing" in line:
-                            parts = line.split()
-                            if len(parts) >= 1:
-                                # ip_port is always the last token; use rsplit for IPv6 safety
-                                ip_port = parts[-1]
-                                if ":" in ip_port:
-                                    ip, port = ip_port.rsplit(":", 1)
-                                    if port.isdigit():
-                                        self.do_pair(ip, port)
-                                        break
+                    address = parse_mdns_pairing(output)
+                    if address:
+                        self.do_pair(*address)
                 except Exception:
                     pass
                 time.sleep(2)
@@ -602,24 +574,10 @@ class DeXtopModeApp(ctk.CTk):
         if os.path.exists(CONFIG_FILE):
             try:
                 with open(CONFIG_FILE, "r") as f:
-                    config = json.load(f)
-                sink = config.get("selected_sink", "")
-                config["selected_sink"] = LEGACY_AUDIO_LABELS.get(sink, sink)
-                return config
+                    return migrate_config(json.load(f))
             except Exception:
                 pass
-        return {
-            "last_ip": "",
-            "last_port": "",
-            "timeout_handling": True,
-            "selected_sink": "",
-            "mouse_uhid": False,
-            "keyboard_uhid": False,
-            "clipboard_sync": True,
-            "fix_oneui_gestures": True,
-            "display_mode": "Secondary Display (DeX)",
-            "display_dpi": "160"
-        }
+        return dict(DEFAULT_CONFIG)
         
     def save_config(self):
         os.makedirs(CONFIG_DIR, exist_ok=True)
@@ -818,10 +776,10 @@ class DeXtopModeApp(ctk.CTk):
         option_label("Display Mode:", 0)
         self.opt_display_mode = ctk.CTkOptionMenu(
             options_row,
-            values=["Secondary Display (DeX)", "Main Display Mirroring"],
+            values=[DISPLAY_DEX, DISPLAY_MIRROR],
             command=lambda _: self.on_settings_changed()
         )
-        saved_mode = self.config.get("display_mode", "Secondary Display (DeX)")
+        saved_mode = self.config.get("display_mode", DISPLAY_DEX)
         self.opt_display_mode.set(saved_mode)
         self.opt_display_mode.grid(row=1, column=0, padx=10, pady=(0, 5), sticky="ew")
 
@@ -968,15 +926,7 @@ class DeXtopModeApp(ctk.CTk):
     def get_adb_devices(self):
         try:
             output = subprocess.check_output(["adb", "devices"]).decode("utf-8")
-            devices = []
-            lines = output.splitlines()
-            for line in lines[1:]:
-                if not line.strip():
-                    continue
-                parts = line.split()
-                if len(parts) >= 2 and parts[1] == "device":
-                    devices.append(parts[0])
-            return devices
+            return parse_adb_devices(output)
         except Exception:
             return []
 
@@ -1157,26 +1107,7 @@ class DeXtopModeApp(ctk.CTk):
         def run_refresh():
             try:
                 output = subprocess.check_output(["wpctl", "status"]).decode("utf-8")
-                sinks = {}
-                lines = output.splitlines()
-                in_sinks = False
-                for line in lines:
-                    if "Sinks:" in line:
-                        in_sinks = True
-                        continue
-                    if in_sinks:
-                        # End of sinks section checks
-                        if "├─" in line or "└─" in line or line.strip() == "" or "Sources:" in line:
-                            if not ("Sinks:" in line or "│" in line):
-                                in_sinks = False
-                                continue
-                        # Parse Sink entry
-                        match = re.search(r"(\d+)\.\s+(.*?)(?:\s+\[vol:|\s*$)", line)
-                        if match:
-                            sink_id = match.group(1)
-                            sink_name = match.group(2).strip()
-                            sinks[sink_name] = sink_id
-                
+                sinks = parse_wpctl_sinks(output)
                 self.sinks_map = sinks
                 values = [AUDIO_COMPUTER, AUDIO_PHONE] + list(sinks.keys())
                 
@@ -1307,7 +1238,7 @@ class DeXtopModeApp(ctk.CTk):
         device = self.connected_device
         handle_timeout = self.config.get("timeout_handling", True)
         selected_audio = self.audio_dropdown.get()
-        display_mode = self.config.get("display_mode", "Secondary Display (DeX)")
+        display_mode = self.config.get("display_mode", DISPLAY_DEX)
         dpi = self.config.get("display_dpi", "160")
         quality = self.config.get("stream_quality", QUALITY_AUTO)
 
@@ -1355,44 +1286,10 @@ class DeXtopModeApp(ctk.CTk):
                 self.after(0, self.withdraw)
 
                 # 3. Launch Scrcpy
-                # Build arguments based on user config
-                scrcpy_cmd = [
-                    "scrcpy", 
-                    "-s", device, 
-                    "--turn-screen-off", 
-                    "--stay-awake", 
-                    "--disable-screensaver"
-                ]
-
-                if selected_audio == AUDIO_PHONE:
-                    scrcpy_cmd.append("--no-audio")
-                else:
-                    scrcpy_cmd.append("--audio-codec=aac")
-
-                if shutil.which("systemd-inhibit"):
-                    cmd = ["systemd-inhibit", "--what=idle", "--who=DeXtop Mode", "--why=Using desktop mode"] + scrcpy_cmd
-                else:
-                    cmd = scrcpy_cmd
-
-                if display_mode == "Secondary Display (DeX)":
-                    cmd.append(f"--new-display=1920x1080/{dpi}")
-
-                # Stream quality: Wi-Fi cannot sustain scrcpy's default 8 Mbps without
-                # queuing frames (= lag), so "Auto" lowers the bitrate for Wi-Fi devices
-                preset = STREAM_QUALITY_PRESETS.get(quality, STREAM_QUALITY_PRESETS[QUALITY_AUTO])
-                if preset is None:
-                    preset = STREAM_WIFI_ARGS if is_wifi_device(device) else STREAM_USB_ARGS
-                cmd.extend(preset)
-
-                # Check mouse capture option
-                if self.config.get("mouse_uhid", False):
-                    cmd.append("--mouse=uhid")
-                # Check keyboard capture option
-                if self.config.get("keyboard_uhid", False):
-                    cmd.append("--keyboard=uhid")
-                # Check clipboard sync option (enabled by default)
-                if not self.config.get("clipboard_sync", True):
-                    cmd.append("--no-clipboard-autosync")
+                cmd = build_scrcpy_command(
+                    device, selected_audio, display_mode, dpi, quality, self.config,
+                    use_inhibit=bool(shutil.which("systemd-inhibit")),
+                )
                 if sys.platform.startswith("win"):
                     # Prevent system sleep while this thread runs the session (reset in cleanup)
                     import ctypes
@@ -1515,7 +1412,7 @@ class DeXtopModeApp(ctk.CTk):
                                     print("[ADB Monitor] Power button pressed. Screen ASLEEP.")
 
                                     # Phase 2: screen is OFF — reset DeX settings and close scrcpy
-                                    if display_mode == "Secondary Display (DeX)" and self.config.get("fix_oneui_gestures", True):
+                                    if display_mode == DISPLAY_DEX and self.config.get("fix_oneui_gestures", True):
                                         try:
                                             subprocess.run(["adb", "-s", device, "shell", "settings", "put", "global", "force_desktop_mode_on_external_displays", "0"], stdout=subprocess.DEVNULL)
                                             subprocess.run(["adb", "-s", device, "shell", "am", "stop-service", "-a", "com.sec.android.desktopmode.action.STOP_DESKTOP_MODE"], stdout=subprocess.DEVNULL)
@@ -1571,7 +1468,7 @@ class DeXtopModeApp(ctk.CTk):
 
                 # Auto-repair One UI gesture navigation on exit (only in Secondary Display DeX mode)
                 if not getattr(self, "gestures_already_repaired", False):
-                    if display_mode == "Secondary Display (DeX)" and self.config.get("fix_oneui_gestures", True) and device:
+                    if display_mode == DISPLAY_DEX and self.config.get("fix_oneui_gestures", True) and device:
                         try:
                             self.repair_gestures_adb(device)
                         except Exception as e:
