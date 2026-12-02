@@ -72,7 +72,7 @@ from dextop_core import (
     AUDIO_COMPUTER, AUDIO_PHONE, DEFAULT_CONFIG, DISPLAY_DEX, DISPLAY_MIRROR,
     QUALITY_AUTO, STREAM_QUALITY_PRESETS,
     build_scrcpy_command, migrate_config, parse_adb_devices, parse_mdns_pairing,
-    parse_wpctl_sinks,
+    parse_wpctl_sinks, split_host_port,
 )
 
 # Set styling theme
@@ -967,10 +967,10 @@ class DeXtopModeApp(ctk.CTk):
                     text_color="#55ff55"
                 )
                 # Auto fill IP and Port entries if connected over Wi-Fi
-                if ":" in str(self.connected_device):
+                address = split_host_port(str(self.connected_device))
+                if address:
                     try:
-                        parts = str(self.connected_device).split(":")
-                        ip, port = parts[0], parts[1]
+                        ip, port = address
                         if not self.entry_ip.get().strip():
                             self.entry_ip.insert(0, ip)
                         if not self.entry_port.get().strip():
