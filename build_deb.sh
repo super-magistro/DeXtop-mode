@@ -1,11 +1,11 @@
 #!/bin/bash
 set -e
 
-if [ -f "dextop.py" ]; then
-    VERSION=$(grep '^__version__' dextop.py | cut -d'"' -f2)
-else
-    VERSION="1.1.5"
+# Version = git tag, written to _dextop_version.py by hatch-vcs during `hatch build`
+if [ ! -f "_dextop_version.py" ] && command -v hatch >/dev/null 2>&1; then
+    hatch build -t wheel >/dev/null
 fi
+VERSION=$(python3 -c "from _dextop_version import __version__; print(__version__)" 2>/dev/null || echo "0+dev")
 BUILD_DIR="build_deb"
 PKG_NAME="dextop-mode_${VERSION}_all.deb"
 
@@ -76,8 +76,12 @@ EOF
 chmod 755 "$BUILD_DIR/DEBIAN/postrm"
 
 # 3. Copy python code & bundle customtkinter for a self-contained package
-cp dextop.py "$BUILD_DIR/usr/lib/python3/dist-packages/"
-chmod 644 "$BUILD_DIR/usr/lib/python3/dist-packages/dextop.py"
+for MODULE in dextop.py dextop_core.py _dextop_version.py; do
+    if [ -f "$MODULE" ]; then
+        cp "$MODULE" "$BUILD_DIR/usr/lib/python3/dist-packages/"
+        chmod 644 "$BUILD_DIR/usr/lib/python3/dist-packages/$MODULE"
+    fi
+done
 
 DIR="$( cd "$( dirname "${BASH_SOURCE[0]}" )" && pwd )"
 CTK_SRC=""

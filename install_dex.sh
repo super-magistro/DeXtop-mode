@@ -181,6 +181,10 @@ echo -n "[3/5] Setting up Python virtual environment... "
     python3 -m venv "$DIR/venv" > /dev/null 2>&1
     "$DIR/venv/bin/pip" install --upgrade pip > /dev/null 2>&1
     "$DIR/venv/bin/pip" install customtkinter pillow > /dev/null 2>&1
+
+    # Version shown in the app = latest git tag (normally written by hatch-vcs at build time)
+    TAG=$(git -C "$DIR" describe --tags --abbrev=0 2>/dev/null | sed 's/^v//')
+    [ -n "$TAG" ] && echo "__version__ = \"$TAG\"" > "$DIR/_dextop_version.py"
     
     # Pre-generate the app icon
     "$DIR/venv/bin/python" -c "import sys; sys.path.append('$DIR'); import dextop; dextop.ensure_app_icon()" > /dev/null 2>&1

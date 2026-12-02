@@ -1,24 +1,30 @@
 name: Release Build & Publish
 
+# Tag v* = release. Manual run (Actions tab) = dry run: everything is built, nothing is published.
 on:
   push:
     tags:
       - 'v*'
-  release:
-    types: [published]
+  workflow_dispatch:
 
 permissions:
   contents: write
-  id-token: write
 
 jobs:
+  test:
+    name: Tests
+    uses: ./.github/workflows/test.yml
+
   build-deb:
-    name: Build Debian Package & Release Artifacts
+    name: Build Debian Package & Python Package
+    needs: test
     runs-on: ubuntu-latest
 
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
+        with:
+          fetch-depth: 0  # hatch-vcs reads the version from the tag
 
       - name: Set up Python
         uses: actions/setup-python@v5
@@ -28,21 +34,26 @@ jobs:
       - name: Install dependencies
         run: |
           sudo apt-get update && sudo apt-get install -y python3-tk
-          python -m pip install --upgrade pip setuptools wheel build
+          python -m pip install --upgrade pip hatch
           python -m pip install customtkinter pillow
+
+      - name: Build Python Package (sdist & wheel)
+        run: hatch build  # also writes _dextop_version.py, used by build_deb.sh
 
       - name: Build Debian (.deb) Package
         run: |
           chmod +x build_deb.sh
           ./build_deb.sh
 
-      - name: Build Python Package (sdist & wheel)
-        run: |
-          python -m build
+      - name: Keep Python Package for the PyPI job
+        uses: actions/upload-artifact@v4
+        with:
+          name: python-dist
+          path: dist/
 
       - name: Upload Artifacts to GitHub Release
         uses: softprops/action-gh-release@v2
-        if: startsWith(github.ref, 'refs/tags/') || github.event_name == 'release'
+        if: startsWith(github.ref, 'refs/tags/')
         with:
           overwrite_files: true
           files: |
@@ -50,19 +61,16 @@ jobs:
             dist/*.whl
             dist/*.tar.gz
 
-      - name: Publish package to PyPI (Trusted Publisher)
-        uses: pypa/gh-action-pypi-publish@release/v1
-        if: startsWith(github.ref, 'refs/tags/') || github.event_name == 'release'
-        with:
-          skip-existing: true
-
   build-macos:
     name: Build macOS App Bundle (.dmg)
+    needs: test
     runs-on: macos-latest
 
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
 
       - name: Set up Python
         uses: actions/setup-python@v5
@@ -71,8 +79,11 @@ jobs:
 
       - name: Install dependencies
         run: |
-          python -m pip install --upgrade pip setuptools wheel pyinstaller
+          python -m pip install --upgrade pip hatch pyinstaller
           python -m pip install customtkinter pillow qrcode zeroconf
+
+      - name: Write version file from the git tag
+        run: hatch build -t wheel
 
       - name: Generate icon.png & convert to .icns
         run: |
@@ -91,7 +102,7 @@ jobs:
 
       - name: Upload macOS DMG to GitHub Release
         uses: softprops/action-gh-release@v2
-        if: startsWith(github.ref, 'refs/tags/') || github.event_name == 'release'
+        if: startsWith(github.ref, 'refs/tags/')
         with:
           overwrite_files: true
           files: |
@@ -99,11 +110,14 @@ jobs:
 
   build-windows:
     name: Build Windows Executable (.exe)
+    needs: test
     runs-on: windows-latest
 
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
 
       - name: Set up Python
         uses: actions/setup-python@v5
@@ -112,8 +126,11 @@ jobs:
 
       - name: Install dependencies
         run: |
-          python -m pip install --upgrade pip setuptools wheel pyinstaller
+          python -m pip install --upgrade pip hatch pyinstaller
           python -m pip install customtkinter pillow qrcode zeroconf
+
+      - name: Write version file from the git tag
+        run: hatch build -t wheel
 
       - name: Generate icon.ico
         run: python generate_icon.py --ico
@@ -134,8 +151,29 @@ jobs:
 
       - name: Upload Windows Executable to GitHub Release
         uses: softprops/action-gh-release@v2
-        if: startsWith(github.ref, 'refs/tags/') || github.event_name == 'release'
+        if: startsWith(github.ref, 'refs/tags/')
         with:
           overwrite_files: true
           files: |
             dist/dextop-mode_windows_x64.exe
+
+  # Last step: PyPI only gets the version once the .deb, .dmg and .exe all built.
+  publish-pypi:
+    name: Publish to PyPI (Trusted Publisher)
+    needs: [build-deb, build-macos, build-windows]
+    if: startsWith(github.ref, 'refs/tags/')
+    runs-on: ubuntu-latest
+    permissions:
+      id-token: write  # only this job can talk to PyPI
+
+    steps:
+      - name: Get the Python Package built by build-deb
+        uses: actions/download-artifact@v4
+        with:
+          name: python-dist
+          path: dist/
+
+      - name: Publish package to PyPI
+        uses: pypa/gh-action-pypi-publish@release/v1
+        with:
+          skip-existing: true
