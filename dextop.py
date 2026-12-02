@@ -110,6 +110,22 @@ LEGACY_AUDIO_LABELS = {
     "Phone Only (No Audio Forwarding)": AUDIO_PHONE,
 }
 
+# Stream quality presets (extra scrcpy arguments). None = "Auto": picked from the connection type.
+QUALITY_AUTO = "Auto (USB / Wi-Fi)"
+STREAM_USB_ARGS = []  # scrcpy defaults (8 Mbps, uncapped fps): fine over a cable
+STREAM_WIFI_ARGS = ["--video-bit-rate=4M", "--max-fps=60"]
+STREAM_QUALITY_PRESETS = {
+    QUALITY_AUTO: None,
+    "Smooth (low latency)": ["--video-bit-rate=2M", "--max-fps=30"],
+    "Balanced": STREAM_WIFI_ARGS,
+    "High quality": ["--video-bit-rate=16M"],
+}
+
+
+def is_wifi_device(device_id):
+    """ADB over Wi-Fi: 'ip:port' or an mDNS name ('adb-XXXX._adb-tls-connect._tcp')."""
+    return ":" in device_id or "._adb-tls-connect" in device_id
+
 def get_app_icon_path():
     if os.path.exists(ICON_FILE):
         return ICON_FILE
@@ -785,38 +801,52 @@ class DeXtopModeApp(ctk.CTk):
     def setup_settings_tab(self):
         self.tab_settings.columnconfigure(0, weight=1)
         
+        # Display Mode, DPI and Stream Quality share one row (the window has a fixed height)
+        options_row = ctk.CTkFrame(self.tab_settings, fg_color="transparent")
+        options_row.grid(row=0, column=0, padx=0, pady=(10, 5), sticky="ew")
+        for col in range(3):
+            options_row.columnconfigure(col, weight=1, uniform="opts")
+
+        def option_label(text, col):
+            ctk.CTkLabel(
+                options_row,
+                text=text,
+                font=ctk.CTkFont(size=13, weight="bold")
+            ).grid(row=0, column=col, padx=10, pady=(0, 2), sticky="w")
+
         # Display Mode Option
-        ctk.CTkLabel(
-            self.tab_settings,
-            text="Display Mode:",
-            font=ctk.CTkFont(size=13, weight="bold")
-        ).grid(row=0, column=0, padx=10, pady=(10, 2), sticky="w")
-        
+        option_label("Display Mode:", 0)
         self.opt_display_mode = ctk.CTkOptionMenu(
-            self.tab_settings,
+            options_row,
             values=["Secondary Display (DeX)", "Main Display Mirroring"],
             command=lambda _: self.on_settings_changed()
         )
         saved_mode = self.config.get("display_mode", "Secondary Display (DeX)")
         self.opt_display_mode.set(saved_mode)
-        self.opt_display_mode.grid(row=1, column=0, padx=10, pady=(0, 10), sticky="ew")
+        self.opt_display_mode.grid(row=1, column=0, padx=10, pady=(0, 5), sticky="ew")
 
         # DPI Option for Secondary Display
-        ctk.CTkLabel(
-            self.tab_settings,
-            text="DeX Display Scale (DPI):",
-            font=ctk.CTkFont(size=13, weight="bold")
-        ).grid(row=2, column=0, padx=10, pady=(5, 2), sticky="w")
-
+        option_label("DeX Scale (DPI):", 1)
         self.opt_dpi = ctk.CTkOptionMenu(
-            self.tab_settings,
+            options_row,
             values=["160 (Desktop Standard)", "200 (Medium Scale)", "240 (Large Scale)"],
             command=lambda _: self.on_settings_changed()
         )
         saved_dpi = self.config.get("display_dpi", "160")
         matched_dpi = [v for v in ["160 (Desktop Standard)", "200 (Medium Scale)", "240 (Large Scale)"] if saved_dpi in v]
         self.opt_dpi.set(matched_dpi[0] if matched_dpi else "160 (Desktop Standard)")
-        self.opt_dpi.grid(row=3, column=0, padx=10, pady=(0, 10), sticky="ew")
+        self.opt_dpi.grid(row=1, column=1, padx=10, pady=(0, 5), sticky="ew")
+
+        # Stream quality preset (bitrate / frame rate sent by scrcpy)
+        option_label("Stream Quality:", 2)
+        self.opt_quality = ctk.CTkOptionMenu(
+            options_row,
+            values=list(STREAM_QUALITY_PRESETS.keys()),
+            command=lambda _: self.on_settings_changed()
+        )
+        saved_quality = self.config.get("stream_quality", QUALITY_AUTO)
+        self.opt_quality.set(saved_quality if saved_quality in STREAM_QUALITY_PRESETS else QUALITY_AUTO)
+        self.opt_quality.grid(row=1, column=2, padx=10, pady=(0, 5), sticky="ew")
 
         # Screen timeout switch
         self.switch_timeout = ctk.CTkSwitch(
@@ -890,6 +920,7 @@ class DeXtopModeApp(ctk.CTk):
 
         # Info note about UHID mode release keys
         uhid_info = (
+            "💡 Recent apps in DeX: press Alt+S (or ⌘+S / Super+S); the taskbar button does not work there.\n"
             "💡 In physical capture mode (UHID):\n"
             "• Your mouse/keyboard behave as if plugged directly into the phone.\n"
             "• Press Left Alt or Super (Windows key) to release the cursor."
@@ -1187,6 +1218,7 @@ class DeXtopModeApp(ctk.CTk):
         self.config["display_mode"] = self.opt_display_mode.get()
         raw_dpi = self.opt_dpi.get()
         self.config["display_dpi"] = raw_dpi.split()[0] if raw_dpi else "160"
+        self.config["stream_quality"] = self.opt_quality.get()
         self.save_config()
 
     def repair_gestures_adb(self, device=None):
@@ -1277,7 +1309,8 @@ class DeXtopModeApp(ctk.CTk):
         selected_audio = self.audio_dropdown.get()
         display_mode = self.config.get("display_mode", "Secondary Display (DeX)")
         dpi = self.config.get("display_dpi", "160")
-        
+        quality = self.config.get("stream_quality", QUALITY_AUTO)
+
         # Audio redirect via wpctl (Linux / PipeWire only)
         if sys.platform.startswith("linux") and selected_audio in self.sinks_map:
             sink_id = self.sinks_map[selected_audio]
@@ -1343,6 +1376,13 @@ class DeXtopModeApp(ctk.CTk):
 
                 if display_mode == "Secondary Display (DeX)":
                     cmd.append(f"--new-display=1920x1080/{dpi}")
+
+                # Stream quality: Wi-Fi cannot sustain scrcpy's default 8 Mbps without
+                # queuing frames (= lag), so "Auto" lowers the bitrate for Wi-Fi devices
+                preset = STREAM_QUALITY_PRESETS.get(quality, STREAM_QUALITY_PRESETS[QUALITY_AUTO])
+                if preset is None:
+                    preset = STREAM_WIFI_ARGS if is_wifi_device(device) else STREAM_USB_ARGS
+                cmd.extend(preset)
 
                 # Check mouse capture option
                 if self.config.get("mouse_uhid", False):
@@ -1422,13 +1462,48 @@ class DeXtopModeApp(ctk.CTk):
                 def adb_monitor():
                     time.sleep(3)  # Wait for scrcpy to fully initialize
                     phase = "WAIT_ON"  # WAIT_ON → WAIT_SLEEP
-                    while monitoring and self.dex_process and self.dex_process.poll() is None:
+                    # One persistent adb shell (instead of spawning adb every second) that filters
+                    # the large dumpsys output on the phone: only one short line per second goes
+                    # over the connection, leaving the bandwidth to the video stream
+                    probe = (
+                        "while :; do "
+                        "dumpsys input_method 2>/dev/null | grep -m1 -o 'mInteractive=[a-z]*' || echo mInteractive=unknown; "
+                        "sleep 1; done"
+                    )
+                    def session_alive():
+                        return monitoring and self.dex_process and self.dex_process.poll() is None
+
+                    def watch_lines():
+                        """Yields the probe output; restarts the adb shell if it drops mid-session."""
+                        while session_alive():
+                            try:
+                                watcher = subprocess.Popen(
+                                    ["adb", "-s", device, "shell", probe],
+                                    stdout=subprocess.PIPE,
+                                    stderr=subprocess.DEVNULL,
+                                    text=True,
+                                    errors="ignore"
+                                )
+                            except Exception as e:
+                                print(f"[ADB Monitor] Could not start: {e}")
+                                return
+                            self.adb_watcher = watcher
+                            try:
+                                yield from iter(watcher.stdout.readline, "")
+                            finally:
+                                try:
+                                    watcher.terminate()
+                                except Exception:
+                                    pass
+                            time.sleep(1.0)
+
+                    for line in watch_lines():
+                        if not session_alive():
+                            break
                         try:
-                            output = subprocess.check_output(
-                                ["adb", "-s", device, "shell", "dumpsys", "input_method"],
-                                timeout=2
-                            ).decode("utf-8", errors="ignore")
-                            interactive = "mInteractive=true" in output
+                            if "unknown" in line:
+                                continue
+                            interactive = "mInteractive=true" in line
 
                             if phase == "WAIT_ON":
                                 if interactive:
@@ -1454,12 +1529,19 @@ class DeXtopModeApp(ctk.CTk):
 
                         except Exception:
                             pass
-                        time.sleep(1.0)
 
                 threading.Thread(target=adb_monitor, daemon=True).start()
-                
+
                 self.dex_process.wait()
                 monitoring = False
+                # Stop the phone-side watcher loop right away
+                watcher = getattr(self, "adb_watcher", None)
+                if watcher and watcher.poll() is None:
+                    try:
+                        watcher.terminate()
+                    except Exception:
+                        pass
+                self.adb_watcher = None
                 
             except Exception as e:
                 err_msg = str(e)
